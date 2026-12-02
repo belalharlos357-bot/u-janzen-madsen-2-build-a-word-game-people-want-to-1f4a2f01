@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>BANWORD — the dictionary fights back</title>
+<style>
+  :root {
+    --ink: #1c2430; --paper: #f6f1e7; --panel: #fffdf6; --line: #d8cfba;
+    --accent: #205c40; --accent2: #e8b13a; --ban: #c0392b; --banbg: #fbe9e7;
+    --good: #1e7d46; --tile: #fdf6df; --tileline: #c9b98a;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #141a22; font-family: Georgia, 'Times New Roman', serif; color: var(--ink); }
+  #stageWrap { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
+  #stage { width: 1280px; height: 480px; background: var(--paper); position: relative; overflow: hidden; flex: none; }
+  header { display: flex; align-items: center; gap: 14px; padding: 8px 14px; background: var(--ink); color: #f6f1e7; }
+  header h1 { margin: 0; font-size: 30px; letter-spacing: 3px; }
+  header h1 .ban { color: #ff7a6b; }
+  header .tag { font-style: italic; font-size: 14px; color: #cfd6df; }
+  header .spacer { flex: 1; }
+  .modeBtn { font-family: inherit; font-size: 13px; padding: 5px 9px; border: 1px solid #55606e; background: #242e3b; color: #e8e2d2; border-radius: 6px; cursor: pointer; }
+  .modeBtn.on { background: var(--accent2); color: #1c2430; border-color: var(--accent2); font-weight: bold; }
+  .modeBtn.locked { opacity: .45; }
+  #scoreBox { text-align: right; min-width: 210px; }
+  #scoreLine { font-size: 20px; font-weight: bold; }
+  #scoreLine small { font-size: 13px; color: #cfd6df; font-weight: normal; }
+  #progressOuter { height: 10px; background: #39434f; border-radius: 5px; margin-top: 3px; overflow: hidden; }
+  #progressFill { height: 100%; width: 0%; background: var(--accent2); }
+  main { display: flex; gap: 10px; padding: 10px 12px; height: 402px; }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
+  #howto { width: 292px; flex: none; }
+  #howto h2, #side h2 { margin: 0 0 6px; font-size: 16px; letter-spacing: 1px; color: var(--accent); }
+  #howto p { margin: 5px 0; font-size: 13.5px; line-height: 1.42; }
+  #howto .twist { background: var(--banbg); border: 1px solid #e5b3ad; border-radius: 8px; padding: 7px 9px; font-size: 14px; }
+  #howto ul { margin: 5px 0 5px 16px; padding: 0; font-size: 13px; line-height: 1.45; }
+  #howto .keys { font-size: 12px; color: #5a5344; }
+  #play { flex: 1; display: flex; flex-direction: column; }
+  #wordRow { display: flex; align-items: center; gap: 10px; min-height: 58px; }
+  #currentWord { display: flex; gap: 4px; min-width: 300px; }
+  .wTile { width: 40px; height: 48px; border: 2px solid var(--ink); border-radius: 7px; background: #fff; font-size: 26px; font-weight: bold; display: flex; align-items: center; justify-content: center; position: relative; }
+  .wTile small { position: absolute; right: 3px; bottom: 1px; font-size: 10px; color: #8a7f63; }
+  .wTile.willBan { background: var(--ban); color: #fff; border-color: #7e241b; }
+  .wTile.willBan small { color: #ffd9d4; }
+  .wTile.empty { border-style: dashed; border-color: #c9b98a; background: transparent; }
+  #banPreview { font-size: 15px; font-weight: bold; color: var(--ban); min-width: 170px; }
+  #pointsPreview { font-size: 15px; color: var(--good); font-weight: bold; }
+  #feedback { min-height: 30px; font-size: 16px; padding: 4px 8px; border-radius: 7px; margin: 4px 0; }
+  #feedback.good { background: #e3f2e7; color: var(--good); }
+  #feedback.bad { background: var(--banbg); color: var(--ban); }
+  #feedback.info { background: #fdf3d7; color: #7a5b12; }
+  #rack { display: flex; gap: 6px; margin: 6px 0; }
+  .tile { width: 52px; height: 58px; border: 2px solid var(--tileline); border-bottom-width: 4px; border-radius: 8px; background: var(--tile); font-size: 30px; font-weight: bold; cursor: pointer; position: relative; font-family: inherit; }
+  .tile small { position: absolute; right: 4px; bottom: 2px; font-size: 11px; color: #8a7f63; }
+  .tile.used { opacity: .28; }
+  .tile:hover { border-color: var(--accent); }
+  #controls { display: flex; gap: 8px; margin: 6px 0 8px; flex-wrap: wrap; }
+  .ctl { font-family: inherit; font-size: 15px; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--ink); background: #fff; cursor: pointer; }
+  .ctl.primary { background: var(--accent); color: #fff; font-weight: bold; border-color: var(--accent); }
+  .ctl:disabled { opacity: .4; cursor: default; }
+  #playedWrap { flex: 1; overflow: hidden; border-top: 1px dashed var(--line); padding-top: 6px; }
+  #playedWrap h3 { margin: 0 0 4px; font-size: 13px; letter-spacing: 1px; color: #5a5344; }
+  #played { display: flex; flex-wrap: wrap; gap: 5px; }
+  .chip { font-size: 13px; background: #eef3ec; border: 1px solid #bcd2c0; border-radius: 12px; padding: 2px 8px; }
+  .chip b { color: var(--ban); }
+  #side { width: 330px; flex: none; display: flex; flex-direction: column; }
+  #alpha { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
+  .aTile { height: 34px; border: 1px solid var(--line); border-radius: 6px; background: #fff; font-size: 16px; font-weight: bold; display: flex; align-items: center; justify-content: center; position: relative; font-family: inherit; }
+  .aTile.banned { background: var(--ban); color: #fff; border-color: #7e241b; }
+  .aTile.banned::after { content: ''; position: absolute; left: 4px; right: 4px; top: 50%; height: 2px; background: #fff; transform: rotate(-18deg); }
+  .aTile.restorable { cursor: pointer; box-shadow: 0 0 0 2px var(--accent2); }
+  #side .row { display: flex; justify-content: space-between; font-size: 14px; margin: 6px 0; }
+  #comboMeter { font-size: 15px; font-weight: bold; color: var(--accent); }
+  #mercyLine { font-size: 14px; }
+  #log { flex: 1; overflow: hidden; border-top: 1px dashed var(--line); margin-top: 6px; padding-top: 6px; font-size: 12.5px; line-height: 1.5; color: #4c4636; }
+  #overlay { position: absolute; inset: 0; background: rgba(20,26,34,.72); display: none; align-items: center; justify-content: center; }
+  #overlay.show { display: flex; }
+  #overlayCard { background: var(--panel); border-radius: 14px; padding: 22px 30px; width: 520px; text-align: center; border: 3px solid var(--accent2); }
+  #overlayCard h2 { margin: 0 0 6px; font-size: 34px; letter-spacing: 2px; }
+  #overlayCard p { font-size: 16px; margin: 5px 0; line-height: 1.45; }
+  #overlayCard .big { font-size: 26px; font-weight: bold; color: var(--accent); }
+  #overlayCard button { font-family: inherit; font-size: 16px; padding: 9px 18px; margin: 8px 4px 0; border-radius: 8px; border: 1px solid var(--ink); background: var(--accent); color: #fff; cursor: pointer; }
+  #overlayCard button.alt { background: #fff; color: var(--ink); }
+  #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+</style>
+</head>
+<body>
+<div id="stageWrap">
+  <div id="stage">
+    <header>
+      <h1><span class="ban">BAN</span>WORD</h1>
+      <span class="tag">the dictionary fights back</span>
+      <span class="spacer"></span>
+      <span id="modes"></span>
+      <div id="scoreBox">
+        <div id="scoreLine">0 <small>/ 140</small></div>
+        <div id="progressOuter"><div id="progressFill"></div></div>
+      </div>
+    </header>
+    <main>
+      <section id="howto">
+        <h2>HOW TO PLAY</h2>
+        <p class="twist"><b>The twist:</b> every word you play <b>permanently bans its most valuable letter</b>. Your alphabet shrinks as you score — so each word is a choice: which letter do you sacrifice?</p>
+        <ul>
+          <li>Build words from the letter rack. Words must be in the dictionary.</li>
+          <li>The red tile in your word is the letter that will be banned.</li>
+          <li>Reach the target score before your words run out.</li>
+          <li>3 rejected words = 3 strikes = game over.</li>
+          <li>Words of 5+ letters build a combo multiplier (up to x3).</li>
+          <li>Every 5 words earns a Mercy: restore one banned letter.</li>
+        </ul>
+        <p class="keys"><b>Controls:</b> type letters or click tiles · <b>Enter</b> play word · <b>Backspace</b> erase · <b>Esc</b> clear · buttons for Hint (-15), Undo, Shuffle.</p>
+        <p id="levelInfo"></p>
+      </section>
+      <section id="play">
+        <div id="wordRow">
+          <div id="currentWord"></div>
+          <div>
+            <div id="banPreview"></div>
+            <div id="pointsPreview"></div>
+          </div>
+        </div>
+        <div id="feedback" class="info">Loading dictionary…</div>
+        <div id="rack"></div>
+        <div id="controls">
+          <button class="ctl primary" id="playBtn">PLAY WORD ⏎</button>
+          <button class="ctl" id="clearBtn">Clear</button>
+          <button class="ctl" id="hintBtn">Hint (-15)</button>
+          <button class="ctl" id="undoBtn">Undo</button>
+          <button class="ctl" id="shuffleBtn">Shuffle</button>
+          <button class="ctl" id="newBtn">New game</button>
+        </div>
+        <div id="playedWrap">
+          <h3>WORDS PLAYED · LETTER BANNED</h3>
+          <div id="played"></div>
+        </div>
+      </section>
+      <section id="side">
+        <h2>THE ALPHABET</h2>
+        <div id="alpha"></div>
+        <div class="row"><span id="comboMeter">Combo x1</span><span id="strikesLine">Strikes: ○ ○ ○</span></div>
+        <div class="row"><span id="mercyLine">Mercy tokens: 0</span><span id="wordsLeftLine"></span></div>
+        <div id="log"></div>
+      </section>
+    </main>
+    <div id="overlay">
+      <div id="overlayCard">
+        <h2 id="overlayTitle"></h2>
+        <p id="overlayText"></p>
+        <p class="big" id="overlayScore"></p>
+        <p id="overlayDetail"></p>
+        <button id="overlayPrimary">Play again</button>
+        <button class="alt" id="overlaySecondary">Next level</button>
+      </div>
+    </div>
+    <p id="status" role="status" aria-live="polite"></p>
+  </div>
+</div>
+<script type="module" src="./src/ui.js"></script>
+</body>
+</html>
