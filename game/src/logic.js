@@ -133,7 +133,7 @@ function buildRack(dict, rng, rackSize, bannedSet, minLen, playedSet, want = 4) 
   return null; // alphabet too banned to build a playable rack
 }
 
-/** Wrap a raw word list (lowercase, one per line) into the dictionary the logic uses. */
+/** Wrap a raw word list (lowercase, whitespace-separated) into the dictionary the logic uses. */
 export function makeDictionary(words) {
   const list = words
     .map((w) => w.trim().toUpperCase())
