@@ -1,6 +1,10 @@
 // BANWORD core logic: pure game rules with no DOM, so tools/bot-test.mjs can play it headlessly.
 // The twist: every word you play permanently bans its most valuable letter. Your alphabet
 // shrinks as you score, so you choose which letter to sacrifice with every word.
+// v2 adds: a Sacrifice Bonus (banning a 4+ point letter pays bonus points, so the sacrifice
+// stings AND rewards), a Full-Rack bonus, a guaranteed dramatic opening rack, 8 levels with a
+// bot-tuned difficulty ladder, a Blitz mode (steeper combo, faster mercy), rotating Daily
+// curses, an in-game tutorial, and a shareable end-of-game summary.
 
 export const LETTER_VALUES = {
   A: 1, B: 3, C: 3, D: 2, E: 1, F: 4, G: 2, H: 4, I: 1, J: 8, K: 5, L: 1, M: 3,
@@ -13,24 +17,33 @@ const DRAW_WEIGHTS = {
   N: 7, O: 8, P: 3, Q: 1, R: 7, S: 7, T: 9, U: 4, V: 1, W: 2, X: 1, Y: 2, Z: 1,
 };
 
+// Targets tuned with tools/balance-probe.mjs (greedy / mid / casual bots, 30 seeds per cell)
+// so the greedy win-rate ladder falls monotonically instead of v1's 83/57/60/13/13/63 cliff.
 export const LEVELS = [
-  { id: 1, name: 'First Ban', target: 140, quota: 10, rackSize: 9, minLen: 3, startBanned: [] },
-  { id: 2, name: 'Freebies Gone', target: 200, quota: 10, rackSize: 9, minLen: 3, startBanned: ['Q', 'Z'] },
-  { id: 3, name: 'Longer Words', target: 260, quota: 11, rackSize: 9, minLen: 4, startBanned: [] },
-  { id: 4, name: 'No E!', target: 320, quota: 11, rackSize: 8, minLen: 4, startBanned: ['E'] },
-  { id: 5, name: 'No A!', target: 400, quota: 12, rackSize: 8, minLen: 4, startBanned: ['A'] },
-  { id: 6, name: 'Final Alphabet', target: 500, quota: 12, rackSize: 8, minLen: 5, startBanned: ['E', 'A'] },
+  { id: 1, name: 'First Ban', target: 235, quota: 10, rackSize: 9, minLen: 3, startBanned: [] },
+  { id: 2, name: 'Freebies Gone', target: 255, quota: 10, rackSize: 9, minLen: 3, startBanned: ['Q', 'Z'] },
+  { id: 3, name: 'Longer Words', target: 315, quota: 12, rackSize: 9, minLen: 4, startBanned: [] },
+  { id: 4, name: 'No E!', target: 325, quota: 12, rackSize: 8, minLen: 4, startBanned: ['E'] },
+  { id: 5, name: 'No A!', target: 385, quota: 13, rackSize: 8, minLen: 4, startBanned: ['A'] },
+  { id: 6, name: 'Final Alphabet', target: 600, quota: 12, rackSize: 8, minLen: 5, startBanned: ['E', 'A'] },
+  { id: 7, name: 'Vowel Drought', target: 615, quota: 13, rackSize: 8, minLen: 5, startBanned: ['E', 'I'] },
+  { id: 8, name: 'Last Letters', target: 630, quota: 14, rackSize: 8, minLen: 5, startBanned: ['E', 'A', 'I'] },
 ];
 
-export const DAILY_LEVEL = { id: 'daily', name: 'Daily Ban', target: 300, quota: 11, rackSize: 9, minLen: 4, startBanned: [] };
+export const DAILY_LEVEL = { id: 'daily', name: 'Daily Ban', target: 380, quota: 11, rackSize: 9, minLen: 4, startBanned: [] };
 export const ENDLESS_LEVEL = { id: 'endless', name: 'Endless', target: Infinity, quota: Infinity, rackSize: 9, minLen: 3, startBanned: [] };
+// Blitz: 8 words only, but the combo climbs +1.0 per long word (cap x4) and mercy comes
+// every 4 words. Short, loud, replayable — the "one more run" mode.
+export const BLITZ_LEVEL = { id: 'blitz', name: 'Blitz Ban', target: 300, quota: 8, rackSize: 9, minLen: 4, startBanned: [], comboStep: 1, comboCap: 4, mercyEvery: 4 };
 
 export const HINT_COST = 15;
 export const MAX_STRIKES = 3;
 export const UNDOS_PER_GAME = 3;
-export const MERCY_EVERY = 5; // one mercy token per 5 accepted words
+export const MERCY_EVERY = 5; // one mercy token per 5 accepted words (levels may override)
 export const MERCY_MAX_HELD = 2;
 export const WIN_BONUS_PER_UNUSED_WORD = 10;
+export const SACRIFICE_MIN_VALUE = 4; // banning a letter worth this much or more pays a bonus
+export const FULL_RACK_BONUS = 25; // playing a word that uses every tile in the rack
 
 /** mulberry32: small seeded RNG. The state is one number so game snapshots restore it exactly. */
 export function makeRng(seed) {
@@ -58,6 +71,21 @@ export function dailySeedFor(dateString) {
     h = Math.imul(h, 16777619);
   }
   return h >>> 0;
+}
+
+/**
+ * The Daily Ban's rotating curse: the same for everyone on a given date, different across
+ * days. Four curses cycle by date hash — a reason to come back tomorrow, Wordle-style.
+ */
+export function dailyLevelFor(dateString) {
+  const curses = [
+    { curse: 'Clear Skies', target: 380, minLen: 4, startBanned: [] },
+    { curse: 'No E Day', target: 340, minLen: 4, startBanned: ['E'] },
+    { curse: 'Long Words Day', target: 430, minLen: 5, startBanned: [] },
+    { curse: 'No A Day', target: 340, minLen: 4, startBanned: ['A'] },
+  ];
+  const picked = curses[dailySeedFor(dateString) % curses.length];
+  return { ...DAILY_LEVEL, ...picked };
 }
 
 function letterCounts(word) {
@@ -104,6 +132,24 @@ export function countPlayableWords(dict, rack, bannedSet, minLen, playedSet, cap
   return count;
 }
 
+/** Length of the longest word playable from the current rack (0 if none). Drives UI nudges. */
+export function longestPlayable(dict, state) {
+  if (state.status !== 'playing') return 0;
+  const bannedSet = new Set(state.banned);
+  const rackCounts = letterCounts(state.rack.join(''));
+  const playedSet = new Set(state.played.map((p) => p.word));
+  let best = 0;
+  for (const word of dict.list) {
+    if (word.length <= best || word.length < state.level.minLen || word.length > state.rack.length) continue;
+    if (playedSet.has(word)) continue;
+    let bannedHit = false;
+    for (const ch of word) if (bannedSet.has(ch)) { bannedHit = true; break; }
+    if (bannedHit) continue;
+    if (fitsRack(word, rackCounts)) best = word.length;
+  }
+  return best;
+}
+
 /**
  * Build a rack that is guaranteed playable: seed it with the letters of a real dictionary
  * word (5-7 letters, no banned letters), fill the rest with weighted draws, then verify at
@@ -133,6 +179,40 @@ function buildRack(dict, rng, rackSize, bannedSet, minLen, playedSet, want = 4) 
   return null; // alphabet too banned to build a playable rack
 }
 
+/**
+ * The opening rack is the game's first impression, so it is built to guarantee a dramatic
+ * first move: a playable word of 6+ letters exists AND the rack holds a 4+ point letter, so
+ * the very first word can already trigger a big red ban. Falls back to a normal rack when
+ * the level's bans make that impossible (e.g. tiny late-game alphabets).
+ */
+function buildOpeningRack(dict, rng, level, bannedSet) {
+  const longSeeds = dict.seedWords.filter((w) => {
+    if (w.length < 6) return false;
+    let hasHigh = false;
+    for (const ch of w) {
+      if (bannedSet.has(ch)) return false;
+      if ((LETTER_VALUES[ch] || 0) >= SACRIFICE_MIN_VALUE) hasHigh = true;
+    }
+    return hasHigh;
+  });
+  const playedSet = new Set();
+  for (let attempt = 0; attempt < 60 && longSeeds.length > 0; attempt += 1) {
+    const rack = [];
+    const seedWord = longSeeds[rng.int(longSeeds.length)];
+    for (const ch of seedWord) rack.push(ch);
+    while (rack.length < level.rackSize) rack.push(drawLetter(rng, bannedSet));
+    for (let i = rack.length - 1; i > 0; i -= 1) {
+      const j = rng.int(i + 1);
+      const tmp = rack[i]; rack[i] = rack[j]; rack[j] = tmp;
+    }
+    const hasHighTile = rack.some((ch) => (LETTER_VALUES[ch] || 0) >= SACRIFICE_MIN_VALUE);
+    const longOk = countPlayableWords(dict, rack, bannedSet, Math.max(level.minLen, 6), playedSet, 1) >= 1;
+    const playableOk = countPlayableWords(dict, rack, bannedSet, level.minLen, playedSet, 4) >= 3;
+    if (hasHighTile && longOk && playableOk) return rack;
+  }
+  return buildRack(dict, rng, level.rackSize, bannedSet, level.minLen, playedSet);
+}
+
 /** Wrap a raw word list (lowercase, whitespace-separated) into the dictionary the logic uses. */
 export function makeDictionary(words) {
   const list = words
@@ -143,12 +223,12 @@ export function makeDictionary(words) {
   return { list, set, seedWords };
 }
 
-export function createGame(dict, level, seed) {
+export function createGame(dict, level, seed, opts = {}) {
   const rng = makeRng(seed);
   const banned = [...level.startBanned];
   const bannedSet = new Set(banned);
   const played = [];
-  const rack = buildRack(dict, rng, level.rackSize, bannedSet, level.minLen, new Set(played));
+  const rack = buildOpeningRack(dict, rng, level, bannedSet);
   return {
     level,
     seed,
@@ -159,9 +239,11 @@ export function createGame(dict, level, seed) {
     score: 0,
     strikes: 0,
     chain: 0, // consecutive accepted words of length >= 5, ending with the last one
+    peakChain: 0, // longest chain reached this game (for the end-of-game summary)
     mercyTokens: 0,
     undosLeft: UNDOS_PER_GAME,
     hintsUsed: 0,
+    tutorial: opts.tutorial === true,
     status: rack ? 'playing' : 'lost', // 'playing' | 'won' | 'lost'
     loseReason: rack ? null : 'alphabet-exhausted',
     finalScore: null,
@@ -173,8 +255,9 @@ export function createGame(dict, level, seed) {
 function snapshotOf(state) {
   return JSON.stringify({
     rngState: state.rngState, rack: state.rack, banned: state.banned, played: state.played,
-    score: state.score, strikes: state.strikes, chain: state.chain, mercyTokens: state.mercyTokens,
-    status: state.status, loseReason: state.loseReason, finalScore: state.finalScore, log: state.log,
+    score: state.score, strikes: state.strikes, chain: state.chain, peakChain: state.peakChain,
+    mercyTokens: state.mercyTokens, status: state.status, loseReason: state.loseReason,
+    finalScore: state.finalScore, log: state.log,
   });
 }
 
@@ -187,6 +270,7 @@ function restoreSnapshot(state, snap) {
   state.score = data.score;
   state.strikes = data.strikes;
   state.chain = data.chain;
+  state.peakChain = data.peakChain || 0;
   state.mercyTokens = data.mercyTokens;
   state.status = data.status;
   state.loseReason = data.loseReason;
@@ -206,18 +290,31 @@ export function previewBan(word) {
   return best;
 }
 
-/** Points a word scores right now: letter values + length bonus, times the combo multiplier. */
+/** Sacrifice Bonus: banning a letter worth 4+ pays twice its value, flat (not multiplied). */
+export function sacrificeBonus(word) {
+  const banned = previewBan(word);
+  const value = banned ? (LETTER_VALUES[banned] || 0) : 0;
+  return value >= SACRIFICE_MIN_VALUE ? value * 2 : 0;
+}
+
+export function comboMultiplier(state) {
+  const step = state.level && state.level.comboStep ? state.level.comboStep : 0.5;
+  const cap = state.level && state.level.comboCap ? state.level.comboCap : 3;
+  return Math.min(cap, 1 + step * state.chain);
+}
+
+/**
+ * Points a word scores right now: (letter values + length bonus) x combo multiplier,
+ * plus the flat Sacrifice Bonus, plus the Full-Rack bonus when the word uses every tile.
+ */
 export function scoreWord(state, word) {
   const w = word.toUpperCase();
   let base = 0;
   for (const ch of w) base += LETTER_VALUES[ch] || 0;
   const lengthBonus = (w.length - 3) * 3;
-  const multiplier = 1 + 0.5 * Math.min(state.chain, 4);
-  return Math.round((base + lengthBonus) * multiplier);
-}
-
-export function comboMultiplier(state) {
-  return 1 + 0.5 * Math.min(state.chain, 4);
+  const rackSize = state.rack ? state.rack.length : 0;
+  const fullRack = rackSize > 0 && w.length === rackSize ? FULL_RACK_BONUS : 0;
+  return Math.round((base + lengthBonus) * comboMultiplier(state)) + sacrificeBonus(w) + fullRack;
 }
 
 /**
@@ -284,13 +381,22 @@ export function playWord(dict, state, rawWord) {
   const points = scoreWord(state, word);
   const multiplier = comboMultiplier(state);
   const bannedLetter = previewBan(word);
+  const sacrifice = sacrificeBonus(word);
+  const fullRackBonus = word.length === state.rack.length ? FULL_RACK_BONUS : 0;
   state.score += points;
   state.chain = word.length >= 5 ? state.chain + 1 : 0;
+  if (state.chain > state.peakChain) state.peakChain = state.chain;
   if (!state.banned.includes(bannedLetter)) state.banned.push(bannedLetter);
   state.played.push({ word, points, bannedLetter });
-  state.log.push(word + ' +' + points + (multiplier > 1 ? ' (combo x' + multiplier + ')' : '') + ' — ' + bannedLetter + ' is banned!');
+  state.log.push(
+    word + ' +' + points + (multiplier > 1 ? ' (combo x' + multiplier + ')' : '') +
+    (sacrifice ? ' incl. +' + sacrifice + ' sacrifice bonus' : '') +
+    (fullRackBonus ? ' FULL RACK +' + fullRackBonus + '!' : '') +
+    ' — ' + bannedLetter + ' is banned!'
+  );
 
-  if (state.played.length % MERCY_EVERY === 0 && state.mercyTokens < MERCY_MAX_HELD) {
+  const mercyEvery = state.level.mercyEvery || MERCY_EVERY;
+  if (state.played.length % mercyEvery === 0 && state.mercyTokens < MERCY_MAX_HELD) {
     state.mercyTokens += 1;
     state.log.push('Mercy earned: click a banned letter to restore it.');
   }
@@ -326,6 +432,8 @@ export function playWord(dict, state, rawWord) {
   endIfNeeded(state);
   return {
     accepted: true, word, points, multiplier, bannedLetter,
+    sacrificeBonus: sacrifice, fullRackBonus,
+    chain: state.chain, peakChain: state.peakChain,
     score: state.score, status: state.status, mercyTokens: state.mercyTokens,
   };
 }
@@ -401,4 +509,67 @@ export function shuffleRack(state) {
   }
   state.rngState = rng.s;
   return state.rack;
+}
+
+/**
+ * In-game tutorial steps (pure function of state, so the bot test can walk them).
+ * Returns { id, text } or null when the tutorial is off or finished. The UI renders the
+ * text as a coach banner and highlights the suggested word during 'first-word'.
+ */
+export function tutorialStep(state) {
+  if (!state.tutorial || state.status !== 'playing') return null;
+  if (state.played.length === 0) {
+    return { id: 'first-word', text: 'Try the glowing word — watch what happens to its best letter when you play it.' };
+  }
+  if (state.played.length === 1) {
+    const banned = state.played[0].bannedLetter;
+    return { id: 'see-ban', text: banned + ' is BANNED — gone for the rest of the game. Every word costs you its best letter. Now chain a 5+ letter word to start a combo.' };
+  }
+  if (state.chain === 0 && state.played.length < 4) {
+    return { id: 'build-combo', text: 'Words of 5+ letters in a row build a combo multiplier (up to x3). A short word resets it.' };
+  }
+  if (state.played.length < 5) {
+    return { id: 'earn-mercy', text: 'Play ' + (5 - state.played.length) + ' more word(s) to earn a Mercy token — it restores one banned letter.' };
+  }
+  return { id: 'done', text: 'You know the game: score big, sacrifice smart, reach the target before your words run out.' };
+}
+
+/**
+ * End-of-game summary for the settlement screen and the share text: best word, longest
+ * word, peak combo, and the full ban trail (which word banned which letter, in order).
+ */
+export function summarizeGame(state) {
+  let bestWord = null;
+  let longestWord = null;
+  for (const p of state.played) {
+    if (!bestWord || p.points > bestWord.points) bestWord = p;
+    if (!longestWord || p.word.length > longestWord.word.length) longestWord = p;
+  }
+  const peakMultiplier = comboMultiplier({ ...state, chain: state.peakChain });
+  const finalScore = state.finalScore ?? state.score;
+  const won = state.status === 'won';
+  const squares = state.played.map((p) => (p.word.length >= 5 ? '🟩' : '🟨')).join('');
+  const banTrail = state.played.map((p) => ({ word: p.word, letter: p.bannedLetter, points: p.points }));
+  const shareText = [
+    'BANWORD — ' + state.level.name + (state.level.curse ? ' (' + state.level.curse + ')' : ''),
+    (won ? '🏆 ' : '💀 ') + finalScore + ' pts · ' + state.played.length + ' words',
+    squares,
+    '⛔ Banned: ' + (state.banned.length ? state.banned.join(' ') : 'none'),
+    bestWord ? 'Best: ' + bestWord.word + ' +' + bestWord.points + ' · Peak combo x' + peakMultiplier : 'No words played',
+    'Every word bans its best letter. Can you beat it?',
+  ].join('\n');
+  return {
+    won,
+    finalScore,
+    wordsPlayed: state.played.length,
+    bestWord,
+    longestWord,
+    peakChain: state.peakChain,
+    peakMultiplier,
+    banTrail,
+    bannedLetters: [...state.banned],
+    hintsUsed: state.hintsUsed,
+    strikes: state.strikes,
+    shareText,
+  };
 }
