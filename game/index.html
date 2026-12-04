@@ -14,12 +14,12 @@
   html, body { margin: 0; height: 100%; background: #141a22; font-family: Georgia, 'Times New Roman', serif; color: var(--ink); }
   #stageWrap { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; }
   #stage { width: 1280px; height: 480px; background: var(--paper); position: relative; overflow: hidden; flex: none; }
-  header { display: flex; align-items: center; gap: 14px; padding: 8px 14px; background: var(--ink); color: #f6f1e7; }
-  header h1 { margin: 0; font-size: 30px; letter-spacing: 3px; }
+  header { display: flex; align-items: center; gap: 10px; padding: 8px 14px; background: linear-gradient(135deg, #1c2430 0%, #24344a 60%, #1c2430 100%); color: #f6f1e7; box-shadow: 0 2px 8px rgba(0,0,0,.35); }
+  header h1 { margin: 0; font-size: 30px; letter-spacing: 3px; text-shadow: 0 2px 0 rgba(0,0,0,.4); }
   header h1 .ban { color: #ff7a6b; }
   header .tag { font-style: italic; font-size: 14px; color: #cfd6df; }
   header .spacer { flex: 1; }
-  .modeBtn { font-family: inherit; font-size: 13px; padding: 5px 9px; border: 1px solid #55606e; background: #242e3b; color: #e8e2d2; border-radius: 6px; cursor: pointer; }
+  .modeBtn { font-family: inherit; font-size: 12px; padding: 4px 6px; border: 1px solid #55606e; background: #242e3b; color: #e8e2d2; border-radius: 6px; cursor: pointer; }
   .modeBtn.on { background: var(--accent2); color: #1c2430; border-color: var(--accent2); font-weight: bold; }
   .modeBtn.locked { opacity: .45; }
   #scoreBox { text-align: right; min-width: 210px; }
@@ -31,17 +31,26 @@
   section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; }
   #howto { width: 292px; flex: none; }
   #howto h2, #side h2 { margin: 0 0 6px; font-size: 16px; letter-spacing: 1px; color: var(--accent); }
-  #howto p { margin: 5px 0; font-size: 13.5px; line-height: 1.42; }
-  #howto .twist { background: var(--banbg); border: 1px solid #e5b3ad; border-radius: 8px; padding: 7px 9px; font-size: 14px; }
-  #howto ul { margin: 5px 0 5px 16px; padding: 0; font-size: 13px; line-height: 1.45; }
-  #howto .keys { font-size: 12px; color: #5a5344; }
-  #play { flex: 1; display: flex; flex-direction: column; }
+  #howto p { margin: 4px 0; font-size: 13px; line-height: 1.38; }
+  #howto .twist { background: var(--banbg); border: 1px solid #e5b3ad; border-radius: 8px; padding: 6px 9px; font-size: 13.5px; }
+  #howto ul { margin: 4px 0 4px 16px; padding: 0; font-size: 12.5px; line-height: 1.38; }
+  #howto .keys { font-size: 11.5px; color: #5a5344; }
+  #play { flex: 1; display: flex; flex-direction: column; position: relative; }
+  #coach { display: none; background: linear-gradient(90deg, #fdf3d7, #fdeec0); border: 1px solid var(--accent2); border-radius: 8px; padding: 6px 10px; font-size: 14px; margin-bottom: 6px; color: #6b4e0e; }
+  #coach.show { display: block; }
+  #coach b { color: var(--ban); }
   #wordRow { display: flex; align-items: center; gap: 10px; min-height: 58px; }
   #currentWord { display: flex; gap: 4px; min-width: 300px; }
-  .wTile { width: 40px; height: 48px; border: 2px solid var(--ink); border-radius: 7px; background: #fff; font-size: 26px; font-weight: bold; display: flex; align-items: center; justify-content: center; position: relative; }
+  .wTile { width: 40px; height: 48px; border: 2px solid var(--ink); border-radius: 7px; background: linear-gradient(180deg, #ffffff, #f3ecd9); font-size: 26px; font-weight: bold; display: flex; align-items: center; justify-content: center; position: relative; box-shadow: 0 2px 0 rgba(28,36,48,.35); }
   .wTile small { position: absolute; right: 3px; bottom: 1px; font-size: 10px; color: #8a7f63; }
-  .wTile.willBan { background: var(--ban); color: #fff; border-color: #7e241b; }
+  .wTile.willBan { background: linear-gradient(180deg, #d84a3a, var(--ban)); color: #fff; border-color: #7e241b; animation: banPulse .7s ease-in-out infinite alternate; }
   .wTile.willBan small { color: #ffd9d4; }
+  @keyframes banPulse { from { transform: scale(1); box-shadow: 0 0 0 0 rgba(192,57,43,.0); } to { transform: scale(1.07); box-shadow: 0 0 10px 2px rgba(192,57,43,.55); } }
+  .scorePop { position: absolute; font-size: 22px; font-weight: bold; pointer-events: none; animation: popFloat 1.1s ease-out forwards; z-index: 5; text-shadow: 0 1px 0 #fff; }
+  .scorePop.good { color: var(--good); }
+  .scorePop.ban { color: var(--ban); font-size: 17px; }
+  .scorePop.bonus { color: #b07d10; font-size: 17px; }
+  @keyframes popFloat { 0% { opacity: 0; transform: translateY(6px) scale(.8); } 18% { opacity: 1; transform: translateY(0) scale(1.08); } 100% { opacity: 0; transform: translateY(-34px) scale(1); } }
   .wTile.empty { border-style: dashed; border-color: #c9b98a; background: transparent; }
   #banPreview { font-size: 15px; font-weight: bold; color: var(--ban); min-width: 170px; }
   #pointsPreview { font-size: 15px; color: var(--good); font-weight: bold; }
@@ -50,10 +59,11 @@
   #feedback.bad { background: var(--banbg); color: var(--ban); }
   #feedback.info { background: #fdf3d7; color: #7a5b12; }
   #rack { display: flex; gap: 6px; margin: 6px 0; }
-  .tile { width: 52px; height: 58px; border: 2px solid var(--tileline); border-bottom-width: 4px; border-radius: 8px; background: var(--tile); font-size: 30px; font-weight: bold; cursor: pointer; position: relative; font-family: inherit; }
+  .tile { width: 52px; height: 58px; border: 2px solid var(--tileline); border-bottom-width: 5px; border-radius: 8px; background: linear-gradient(180deg, #fffbe9, var(--tile) 70%, #f3e5bd); font-size: 30px; font-weight: bold; cursor: pointer; position: relative; font-family: inherit; box-shadow: 0 2px 3px rgba(90,74,40,.25); transition: transform .08s; }
   .tile small { position: absolute; right: 4px; bottom: 2px; font-size: 11px; color: #8a7f63; }
   .tile.used { opacity: .28; }
-  .tile:hover { border-color: var(--accent); }
+  .tile:hover { border-color: var(--accent); transform: translateY(-2px); }
+  .tile.glow { border-color: var(--accent2); box-shadow: 0 0 10px 2px rgba(232,177,58,.65); animation: banPulse .8s ease-in-out infinite alternate; }
   #controls { display: flex; gap: 8px; margin: 6px 0 8px; flex-wrap: wrap; }
   .ctl { font-family: inherit; font-size: 15px; padding: 8px 14px; border-radius: 8px; border: 1px solid var(--ink); background: #fff; cursor: pointer; }
   .ctl.primary { background: var(--accent); color: #fff; font-weight: bold; border-color: var(--accent); }
@@ -65,21 +75,30 @@
   .chip b { color: var(--ban); }
   #side { width: 330px; flex: none; display: flex; flex-direction: column; }
   #alpha { display: grid; grid-template-columns: repeat(7, 1fr); gap: 4px; }
-  .aTile { height: 34px; border: 1px solid var(--line); border-radius: 6px; background: #fff; font-size: 16px; font-weight: bold; display: flex; align-items: center; justify-content: center; position: relative; font-family: inherit; }
-  .aTile.banned { background: var(--ban); color: #fff; border-color: #7e241b; }
+  .aTile { height: 34px; border: 1px solid var(--line); border-radius: 6px; background: linear-gradient(180deg, #ffffff, #f6efdd); font-size: 16px; font-weight: bold; display: flex; align-items: center; justify-content: center; position: relative; font-family: inherit; }
+  .aTile.banned { background: linear-gradient(180deg, #d84a3a, var(--ban)); color: #fff; border-color: #7e241b; }
   .aTile.banned::after { content: ''; position: absolute; left: 4px; right: 4px; top: 50%; height: 2px; background: #fff; transform: rotate(-18deg); }
+  .aTile.slam { animation: slamIn .35s ease-out; }
+  @keyframes slamIn { 0% { transform: scale(1.7) rotate(-6deg); } 60% { transform: scale(.92); } 100% { transform: scale(1); } }
   .aTile.restorable { cursor: pointer; box-shadow: 0 0 0 2px var(--accent2); }
   #side .row { display: flex; justify-content: space-between; font-size: 14px; margin: 6px 0; }
   #comboMeter { font-size: 15px; font-weight: bold; color: var(--accent); }
+  #comboPips { display: inline-flex; gap: 3px; margin-left: 6px; vertical-align: middle; }
+  .pip { width: 16px; height: 8px; border-radius: 4px; background: #ddd2b8; border: 1px solid var(--line); }
+  .pip.on { background: linear-gradient(90deg, var(--accent2), #d84a3a); border-color: #a86a10; }
   #mercyLine { font-size: 14px; }
   #log { flex: 1; overflow: hidden; border-top: 1px dashed var(--line); margin-top: 6px; padding-top: 6px; font-size: 12.5px; line-height: 1.5; color: #4c4636; }
   #overlay { position: absolute; inset: 0; background: rgba(20,26,34,.72); display: none; align-items: center; justify-content: center; }
   #overlay.show { display: flex; }
-  #overlayCard { background: var(--panel); border-radius: 14px; padding: 22px 30px; width: 520px; text-align: center; border: 3px solid var(--accent2); }
-  #overlayCard h2 { margin: 0 0 6px; font-size: 34px; letter-spacing: 2px; }
-  #overlayCard p { font-size: 16px; margin: 5px 0; line-height: 1.45; }
-  #overlayCard .big { font-size: 26px; font-weight: bold; color: var(--accent); }
-  #overlayCard button { font-family: inherit; font-size: 16px; padding: 9px 18px; margin: 8px 4px 0; border-radius: 8px; border: 1px solid var(--ink); background: var(--accent); color: #fff; cursor: pointer; }
+  #overlayCard { background: var(--panel); border-radius: 14px; padding: 18px 26px; width: 660px; text-align: center; border: 3px solid var(--accent2); box-shadow: 0 10px 30px rgba(0,0,0,.4); }
+  #overlayCard h2 { margin: 0 0 4px; font-size: 32px; letter-spacing: 2px; }
+  #overlayCard p { font-size: 15px; margin: 4px 0; line-height: 1.4; }
+  #overlayCard .big { font-size: 25px; font-weight: bold; color: var(--accent); }
+  #overlayTrail { display: flex; flex-wrap: wrap; gap: 4px; justify-content: center; margin: 6px 0 2px; }
+  .trailChip { font-size: 12px; background: #eef3ec; border: 1px solid #bcd2c0; border-radius: 10px; padding: 1px 7px; }
+  .trailChip b { color: var(--ban); }
+  #shareText { width: 100%; height: 112px; font-family: inherit; font-size: 13px; line-height: 1.35; border: 1px solid var(--line); border-radius: 8px; padding: 6px 8px; background: #fff; resize: none; margin-top: 6px; }
+  #overlayCard button { font-family: inherit; font-size: 15px; padding: 8px 16px; margin: 8px 4px 0; border-radius: 8px; border: 1px solid var(--ink); background: var(--accent); color: #fff; cursor: pointer; }
   #overlayCard button.alt { background: #fff; color: var(--ink); }
   #status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 </style>
@@ -104,15 +123,17 @@
         <ul>
           <li>Build words from the letter rack. Words must be in the dictionary.</li>
           <li>The red tile in your word is the letter that will be banned.</li>
+          <li>Banning a 4+ point letter pays a <b>Sacrifice Bonus</b> (2x its value). Using every tile pays +25.</li>
           <li>Reach the target score before your words run out.</li>
           <li>3 rejected words = 3 strikes = game over.</li>
-          <li>Words of 5+ letters build a combo multiplier (up to x3).</li>
+          <li>Words of 5+ letters build a combo multiplier (up to x3, x4 in Blitz).</li>
           <li>Every 5 words earns a Mercy: restore one banned letter.</li>
         </ul>
         <p class="keys"><b>Controls:</b> type letters or click tiles · <b>Enter</b> play word · <b>Backspace</b> erase · <b>Esc</b> clear · buttons for Hint (-15), Undo, Shuffle.</p>
         <p id="levelInfo"></p>
       </section>
       <section id="play">
+        <div id="coach"></div>
         <div id="wordRow">
           <div id="currentWord"></div>
           <div>
@@ -138,7 +159,7 @@
       <section id="side">
         <h2>THE ALPHABET</h2>
         <div id="alpha"></div>
-        <div class="row"><span id="comboMeter">Combo x1</span><span id="strikesLine">Strikes: ○ ○ ○</span></div>
+        <div class="row"><span><span id="comboMeter">Combo x1</span><span id="comboPips"></span></span><span id="strikesLine">Strikes: ○ ○ ○</span></div>
         <div class="row"><span id="mercyLine">Mercy tokens: 0</span><span id="wordsLeftLine"></span></div>
         <div id="log"></div>
       </section>
@@ -149,6 +170,9 @@
         <p id="overlayText"></p>
         <p class="big" id="overlayScore"></p>
         <p id="overlayDetail"></p>
+        <div id="overlayTrail"></div>
+        <textarea id="shareText" readonly></textarea>
+        <button id="copyShareBtn" class="alt">Copy share text</button>
         <button id="overlayPrimary">Play again</button>
         <button class="alt" id="overlaySecondary">Next level</button>
       </div>
