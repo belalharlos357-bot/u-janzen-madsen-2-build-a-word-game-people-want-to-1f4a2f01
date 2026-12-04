@@ -132,13 +132,75 @@ node tools/bot-test.mjs                    # headless verification
 mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts   # hand-in dry run
 ```
 
-## Known limits / iteration levers for v2
+## v2 build (2026-12-04, after R1: rank 2309/5671, judge score 522623)
 
-- The hint autopilot wins level 1 in 5 words; optimal play is strong. If dev
-  feedback says "too easy", raise targets (e.g. L1 140→180) or make hints cost
-  more; the numbers live in `LEVELS` in `game/src/logic.js`.
+v1 landed mid-pack in a dense field, so v2 is a major rework, not a tune-up. The
+core twist is unchanged and made louder; everything around it was rebuilt.
+
+### What changed
+
+- **Sacrifice Bonus**: banning a letter worth 4+ pays twice its value, flat (not
+  multiplied). The ban now stings AND rewards, sharpening every decision: chase
+  the bonus or preserve the letter? **Full-Rack bonus** +25 for using every tile.
+- **First-30-seconds hook**: the opening rack is guaranteed to hide a playable
+  6+ letter word and a 4+ point tile, so the first move can already trigger a
+  dramatic red ban (verified 60/60 seeds on L1). Level 1 runs an in-game coach
+  (pure `tutorialStep` state machine): glow the suggested opening word, explain
+  the ban after it lands, then teach combo and Mercy in play.
+- **Feedback**: pulsing will-ban tile, floating score/ban/sacrifice popups,
+  alphabet tile slam animation, combo pips, combo pitch that climbs with the
+  chain, sacrifice/full-rack chimes (all WebAudio, no assets). A "long word is
+  hiding" nudge appears when a 7+ letter word is playable.
+- **Settlement + share**: end card shows the ban trail (word → letter banned),
+  best word, peak combo, and a copyable Wordle-style share text (squares per
+  word, banned letters, best word) via `summarizeGame`.
+- **Depth**: 8 levels (was 6) with a bot-tuned ladder; **Blitz Ban** mode
+  (8 words, combo +1.0/step cap x4, Mercy every 4); **Daily curses** rotate by
+  date (Clear Skies / No E Day / Long Words Day / No A Day).
+
+### Balance evidence (tools/balance-probe.mjs, 30 seeds/cell, same bots both versions)
+
+Bots: greedy = hint word every turn; mid = random among top-5 scoring words;
+casual = random playable word. None of them spend Mercy, undo, or buy hints, so
+all rates are floors for human play — the comparison is what matters.
+
+| Level | v1 greedy | v2 greedy | v2 mid | v2 avg words (wins) |
+|---|---|---|---|---|
+| L1 First Ban | 83% | 63% | 17% | 8.1 |
+| L2 Freebies Gone | 57% | 67% | 7% | 8.2 |
+| L3 Longer Words | 60% | 63% | 20% | 9.6 |
+| L4 No E! | 13% | 47% | 0% | 10.1 |
+| L5 No A! | 13% | 43% | 3% | 11.6 |
+| L6 Final Alphabet | 63% | 30% | 0% | 11.7 |
+| L7 Vowel Drought | — | 33% | 0% | 12.6 |
+| L8 Last Letters | — | 10% | 3% | 13.3 |
+| Blitz Ban | — | 50% | 13% | 6.8 |
+
+v1's ladder cliff-dived (83/57/60/13/13/63 — L6 easier than L4 because minLen 5
+forces combo words). v2 falls monotonically within seed noise, L1 optimal play
+is clearly less trivial (63% vs 83%, 8.1 vs 6.8 words), and the mid-game wall
+is gone. Measured on the locked targets (L1 235/10 … L8 630/14, Blitz 300/8).
+
+### Verification
+
+- **Bot test**: 131 passed, 0 failed (v1's 69 evolved: 3 expectations updated
+  for the new scoring/level count with the math documented in the test; 62 new
+  checks cover sacrifice/full-rack math, opening guarantee 60/60, Blitz combo
+  cap + Mercy cadence, daily curses across 28 days, tutorial walk, summary/
+  share contents, peak-chain undo, full-game replay determinism).
+- **Solvability**: no dead racks across 330 seeded games (11 configs x 30).
+- **Screenshots**: 4 x 1280x480 real renders (tutorial title with glowing
+  opening word, mid-game ban preview with popups, combo x3 + Mercy, settlement
+  card with ban trail + share text), each visually inspected, all < 256 KiB.
+- **Sandbox simulation**: read-only copy, cwd=/, 1 core, two runs —
+  `diff -r` identical, dossier.json sha256 identical.
+- **References**: no external URLs in `game/`; only local `fetch('assets/words.txt')`.
+
+### Known limits
+
 - The dictionary is common-words only: some valid Scrabble words (e.g. QI, ZA)
   are absent. Widening it is a data swap in `words.txt`.
-- Possible depth adds if the judge rewards more: a "sacrifice bonus" for banning
-  a 4+ point letter, per-level letter-value rotations, or a shareable daily result
-  grid. None are needed for v1 completeness.
+- Mid/casual bots stay near 0% past L3 because they never spend Mercy, undo,
+  or preserve vowels; human rates will be higher. If a future round needs a
+  softer mid-game, lower L4/L5 targets or raise their quotas — the probe
+  re-measures in ~3 minutes.
