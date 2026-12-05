@@ -1,491 +1,614 @@
-// BANWORD interface: renders the pure logic from logic.js, handles keyboard/mouse,
-// plays WebAudio feedback, and stages the deterministic ?shot= scenes used for screenshots.
+// BANWORD v3 — browser UI. All rules live in logic.js; this file renders state,
+// turns taps/keys into moves, and stages the deterministic ?shot= scenes that the
+// screenshots are taken from (an autopilot playing the real rules, no fakery).
+
 import {
-  LEVELS, DAILY_LEVEL, ENDLESS_LEVEL, BLITZ_LEVEL, LETTER_VALUES, HINT_COST,
-  makeDictionary, createGame, validateWord, playWord, previewBan, scoreWord,
-  comboMultiplier, findHint, buyHint, spendMercy, undoLastWord, shuffleRack, dailySeedFor,
-  dailyLevelFor, sacrificeBonus, summarizeGame, tutorialStep, longestPlayable,
+  LETTER_VALUES, LEVELS, dailyLevelFor, dailySeedFor, makeDictionary, createGame,
+  previewBan, sacrificeBonus, comboMultiplier, scoreWord, validateWord, playWord,
+  playableWords, findHint, useHint, spendMercy, undoLastWord, shuffleRack,
+  coachStep, summarizeGame, FULL_RACK_BONUS,
 } from './logic.js';
 
 const $ = (id) => document.getElementById(id);
 const params = new URLSearchParams(location.search);
 const SHOT = params.get('shot');
-const SHOT_SEED = 20261203;
 
-// Used only if assets/words.txt cannot be fetched (e.g. opened as a bare file).
-const FALLBACK_WORDS = ('time year people way day man thing woman life child world school state family student group country problem hand part place case week company system program question work government number night point home water room mother area money story fact month lot right study book eye job word business issue side kind head house service friend father power hour game line end member law car city name team minute idea body back parent face others level office door health person art war history party result change morning reason research girl boy moment air teacher force education love human nature light music paper space letter answer sound table water early river earth letter word play game score point letter banword quest quiz jazz zigzag vortex wizard jungle kingdom puzzle oxygen pyramid rhythm sphinx voyage zephyr quartz jigsaw kayak fjord glyph waltz boxer jump quick brown fox lazy dog pack my box with five dozen liquor jugs').split(' ');
+// Small embedded fallback so the game still plays if the dictionary fetch fails
+// (e.g. opened via file://). The real 8,220-word list loads over HTTP.
+const FALLBACK_WORDS = (
+  'about above across action adventure after again animal answer apple around artist autumn ' +
+  'banana battle beach beautiful before begin below between bird birthday blanket breeze bridge ' +
+  'bright brother castle candle carrot castle cheese cherry chicken circle clever cloud coffee ' +
+  'comet copper coral corner cosmic cottage cotton country courage cousin create crystal curious ' +
+  'dance danger dawn desert diamond dinner dolphin dragon dream eagle early earth ember emerald ' +
+  'engine evening falcon feather festival finger forest fossil fountain garden gentle glacier ' +
+  'golden granite grape harbor harmony harvest hazel horizon island ivory jacket jungle kite ' +
+  'lagoon lantern lemon lightning lilac magnet mango marble meadow melody melon meteor mint ' +
+  'mirror misty monarch morning mosaic mountain music nectar ocean olive onyx opal orange orchard ' +
+  'otter palace panda paper parade pearl pebble pepper piano picnic pioneer pirate planet plaza ' +
+  'poem polar ponder prism puzzle quartz queen quest quiet quilt rabbit rainbow raven ribbon river ' +
+  'rocket ruby saddle sailor salmon sapphire season secret shadow silver singer solar spark spice ' +
+  'spirit spring stone storm story stream summer sunset temple thunder tiger timber topaz torch ' +
+  'tower trail treasure tulip turtle umber valley velvet violet violin volcano walnut wander water ' +
+  'wave whisper willow window winter wisdom wizard wonder word world yellow zephyr'
+).split(/\s+/);
 
 let dict = null;
 let state = null;
 let input = '';
-let feedback = { kind: 'info', text: '' };
+let feedback = { kind: 'info', text: 'Loading dictionary…' };
+let slamLetter = null;
+let nudgeLetters = null;
+let idleTimer = null;
 let audioCtx = null;
-let slamLetter = null; // letter banned by the last word: its alphabet tile slams in
-let popups = []; // floating score popups: [{ text, kind, left, top }]
 
-function spawnPopup(text, kind, left, top) {
-  popups.push({ text, kind, left, top });
-  if (!SHOT) {
-    setTimeout(() => { popups = popups.filter((p) => p.text !== text || p.left !== left); render(); }, 1150);
-  }
+function store(key, value) {
+  try {
+    if (value === undefined) return localStorage.getItem(key);
+    localStorage.setItem(key, value);
+  } catch (e) { /* private mode: progress simply does not persist */ }
+  return null;
 }
 
-function tutorialDone() {
-  try { return localStorage.getItem('banword-tutorial-done') === '1'; } catch (e) { return false; }
+function loadProgress() {
+  try {
+    const raw = store('banword3-progress');
+    if (raw) return JSON.parse(raw);
+  } catch (e) { /* fall through to fresh progress */ }
+  return { unlocked: 1, stars: {}, dailyDone: '' };
 }
-function markTutorialDone() {
-  try { localStorage.setItem('banword-tutorial-done', '1'); } catch (e) { /* private mode */ }
+
+let progress = loadProgress();
+let muted = store('banword3-muted') === '1';
+
+function saveProgress() {
+  store('banword3-progress', JSON.stringify(progress));
 }
+
+function todayString() {
+  const now = new Date();
+  const mm = String(now.getMonth() + 1).padStart(2, '0');
+  const dd = String(now.getDate()).padStart(2, '0');
+  return now.getFullYear() + '-' + mm + '-' + dd;
+}
+
+// ---------- sound (WebAudio, no assets) ----------
 
 function beep(freq, dur, type = 'sine', gain = 0.08, when = 0) {
-  if (SHOT) return;
+  if (muted) return;
   try {
     if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
     const t = audioCtx.currentTime + when;
     const osc = audioCtx.createOscillator();
-    const g = audioCtx.createGain();
+    const amp = audioCtx.createGain();
     osc.type = type;
     osc.frequency.value = freq;
-    g.gain.setValueAtTime(gain, t);
-    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
-    osc.connect(g).connect(audioCtx.destination);
+    amp.gain.setValueAtTime(gain, t);
+    amp.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    osc.connect(amp).connect(audioCtx.destination);
     osc.start(t);
     osc.stop(t + dur);
-  } catch (e) { /* sound is decoration; never break the game for it */ }
-}
-const sfx = {
-  type: () => beep(660, 0.05, 'square', 0.03),
-  accept: () => { beep(523, 0.12); beep(784, 0.16, 'sine', 0.08, 0.07); },
-  // Combo pitch climbs with the chain, so a hot streak literally sounds hotter.
-  combo: (chain) => beep(660 + Math.min(chain, 6) * 90, 0.14, 'triangle', 0.09, 0.05),
-  ban: () => { beep(140, 0.25, 'sawtooth', 0.07, 0.12); beep(90, 0.3, 'sine', 0.1, 0.14); },
-  sacrifice: () => { beep(1047, 0.12, 'triangle', 0.09, 0.1); beep(1319, 0.18, 'triangle', 0.09, 0.2); },
-  fullRack: () => [784, 988, 1175, 1568].forEach((f, i) => beep(f, 0.16, 'triangle', 0.09, i * 0.07)),
-  reject: () => beep(180, 0.2, 'square', 0.06),
-  win: () => [523, 659, 784, 1047].forEach((f, i) => beep(f, 0.22, 'sine', 0.09, i * 0.11)),
-  lose: () => [392, 330, 262, 196].forEach((f, i) => beep(f, 0.25, 'sine', 0.09, i * 0.12)),
-  mercy: () => { beep(880, 0.18, 'triangle', 0.09); beep(1109, 0.2, 'triangle', 0.08, 0.09); },
-};
-
-function todayString() {
-  const d = new Date();
-  const pad = (n) => String(n).padStart(2, '0');
-  return d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  } catch (e) { /* audio unavailable: the game is fully playable silent */ }
 }
 
-function unlockedLevel() {
-  try { return Math.max(1, parseInt(localStorage.getItem('banword-unlocked') || '1', 10) || 1); }
-  catch (e) { return 1; }
-}
-function unlockLevel(n) {
-  try { if (n > unlockedLevel()) localStorage.setItem('banword-unlocked', String(n)); } catch (e) { /* private mode */ }
+function soundAccept(chain) {
+  const base = 440 + Math.min(chain, 4) * 60;
+  beep(base, 0.12, 'triangle');
+  beep(base * 1.5, 0.16, 'triangle', 0.07, 0.07);
+  beep(160, 0.18, 'square', 0.05, 0.02); // the ban thud
 }
 
-function newGame(level, seed) {
-  const tutorial = level.id === 1 && (!tutorialDone() || SHOT === 'title');
-  state = createGame(dict, level, seed, { tutorial });
+function soundReject() { beep(140, 0.16, 'sawtooth', 0.05); }
+function soundWin() { [523, 659, 784, 1046].forEach((f, i) => beep(f, 0.22, 'triangle', 0.08, i * 0.11)); }
+function soundLose() { [392, 330, 262].forEach((f, i) => beep(f, 0.22, 'triangle', 0.07, i * 0.13)); }
+
+// ---------- game flow ----------
+
+function startLevel(level, seed) {
+  const coach = level.id === 1 && store('banword3-coach-done') !== '1';
+  state = createGame(dict, level, seed, { coach: coach || SHOT === 'start' });
   input = '';
-  popups = [];
   slamLetter = null;
-  const targetText = level.target === Infinity ? 'score as much as you can' : 'reach ' + level.target + ' points';
+  nudgeLetters = null;
   feedback = {
     kind: 'info',
-    text: level.name + (level.curse ? ' — today: ' + level.curse + '!' : '') + ': ' + targetText +
-      (level.quota === Infinity ? '.' : ' in ' + level.quota + ' words.') +
-      (level.startBanned.length ? ' Already banned: ' + level.startBanned.join(', ') + '.' : ''),
+    text: level.id === 'daily'
+      ? 'Daily Ban — ' + (level.curse || '') + '. Same puzzle for everyone today!'
+      : 'Level ' + level.id + ': ' + level.name + '. Reach ' + level.target + ' pts in ' + level.quota + ' words!',
   };
+  $('overlay').classList.remove('show');
   render();
+  armIdleNudge();
 }
 
-function reasonText(verdict) {
-  switch (verdict.reason) {
-    case 'too-short': return 'Too short — words need at least ' + state.level.minLen + ' letters. (No strike.)';
-    case 'banned-letter': return '✕ ' + verdict.letter + ' is BANNED! That word is illegal. Strike ' + state.strikes + '/3.';
-    case 'not-in-rack': return '✕ Those letters are not in your rack. Strike ' + state.strikes + '/3.';
-    case 'not-a-word': return '✕ “' + verdict.word + '” is not in the dictionary. Strike ' + state.strikes + '/3.';
-    case 'already-played': return '✕ You already played ' + verdict.word + '. Strike ' + state.strikes + '/3.';
-    default: return '✕ Rejected.';
-  }
-}
-
-function submitWord() {
-  if (!state || state.status !== 'playing' || input.length === 0) return;
-  const result = playWord(dict, state, input);
-  if (result.accepted) {
-    input = '';
-    feedback = {
-      kind: 'good',
-      text: '✓ ' + result.word + ' +' + result.points + ' pts' +
-        (result.multiplier > 1 ? ' (combo x' + result.multiplier + ')' : '') +
-        (result.sacrificeBonus ? ' incl. +' + result.sacrificeBonus + ' sacrifice bonus' : '') +
-        (result.fullRackBonus ? ' FULL RACK!' : '') +
-        ' — ' + result.bannedLetter + ' is now BANNED!',
-    };
-    spawnPopup('+' + result.points, 'good', 348, 118);
-    spawnPopup(result.bannedLetter + ' BANNED!', 'ban', 348, 146);
-    if (result.sacrificeBonus) spawnPopup('SACRIFICE +' + result.sacrificeBonus, 'bonus', 472, 118);
-    if (result.fullRackBonus) spawnPopup('FULL RACK +25', 'bonus', 472, 146);
-    slamLetter = result.bannedLetter;
-    sfx.accept(); sfx.ban();
-    if (result.chain >= 1) sfx.combo(result.chain);
-    if (result.sacrificeBonus) sfx.sacrifice();
-    if (result.fullRackBonus) sfx.fullRack();
-    if (state.status === 'won') { sfx.win(); if (typeof state.level.id === 'number') unlockLevel(state.level.id + 1); }
-    if (state.status === 'lost') sfx.lose();
-    if (state.status !== 'playing' && state.tutorial) markTutorialDone();
+function startLevelById(id) {
+  if (id === 'daily') {
+    const today = todayString();
+    startLevel(dailyLevelFor(today), dailySeedFor(today));
   } else {
-    feedback = { kind: 'bad', text: reasonText(result) };
-    sfx.reject();
-    if (state.status === 'lost') sfx.lose();
+    const level = LEVELS.find((l) => l.id === id) || LEVELS[0];
+    startLevel(level, (Date.now() % 2147483647) >>> 0);
   }
+}
+
+function finishGame() {
+  const summary = summarizeGame(state);
+  if (state.coach) store('banword3-coach-done', '1');
+  if (summary.won) {
+    soundWin();
+    confettiBurst();
+    if (state.level.id === 'daily') {
+      progress.dailyDone = todayString();
+    } else {
+      const id = state.level.id;
+      progress.stars[id] = Math.max(progress.stars[id] || 0, summary.stars);
+      progress.unlocked = Math.max(progress.unlocked, Math.min(LEVELS.length, id + 1));
+    }
+    saveProgress();
+  } else {
+    soundLose();
+  }
+  showOverlay(summary);
+  renderLevels();
+}
+
+function showOverlay(summary) {
+  const won = summary.won;
+  $('overlayTitle').textContent = won ? 'YOU WIN!' : 'OUT OF WORDS';
+  $('overlayStars').innerHTML = won
+    ? '★'.repeat(summary.stars) + '<span class="off">' + '★'.repeat(3 - summary.stars) + '</span>'
+    : '';
+  $('overlayScore').textContent = summary.finalScore + ' pts';
+  const loseText = state.loseReason === 'alphabet-exhausted'
+    ? 'The alphabet ran out of playable words. The dictionary wins this round.'
+    : 'You needed ' + state.level.target + ' pts. Sacrifice high-value letters earlier — their bonuses add up!';
+  $('overlayDetail').textContent = won
+    ? summary.wordsPlayed + ' words · best ' + (summary.bestWord ? summary.bestWord.word + ' +' + summary.bestWord.points : '—') +
+      ' · peak combo x' + summary.peakMultiplier + ' · ' + summary.hintsUsed + ' hints'
+    : loseText;
+  $('overlayTrail').innerHTML = summary.banTrail
+    .map((t) => '<span class="trailChip">' + t.word + ' ⛔<b>' + t.letter + '</b></span>')
+    .join('');
+  $('shareText').value = summary.shareText;
+  const primary = $('overlayPrimary');
+  const secondary = $('overlaySecondary');
+  if (won && state.level.id !== 'daily' && state.level.id < LEVELS.length) {
+    primary.textContent = 'Next level →';
+    primary.onclick = () => startLevelById(state.level.id + 1);
+    secondary.textContent = 'Play again';
+    secondary.onclick = () => startLevelById(state.level.id);
+  } else if (won && state.level.id === 'daily') {
+    primary.textContent = 'Back to levels';
+    primary.onclick = () => startLevelById(1);
+    secondary.textContent = 'Play again';
+    secondary.onclick = () => startLevelById('daily');
+  } else {
+    primary.textContent = 'Try again';
+    primary.onclick = () => startLevelById(state.level.id);
+    secondary.textContent = 'Level 1';
+    secondary.onclick = () => startLevelById(1);
+  }
+  $('overlay').classList.add('show');
+}
+
+function confettiBurst() {
+  const colors = ['#e8b13a', '#205c40', '#c0392b', '#fdf6df', '#7fb069'];
+  for (let i = 0; i < 42; i += 1) {
+    const piece = document.createElement('div');
+    piece.className = 'confetti';
+    piece.style.left = (Math.random() * 100) + 'vw';
+    piece.style.background = colors[i % colors.length];
+    piece.style.animationDuration = (1.6 + Math.random() * 1.4) + 's';
+    piece.style.animationDelay = (Math.random() * 0.35) + 's';
+    document.body.appendChild(piece);
+    setTimeout(() => piece.remove(), 3600);
+  }
+}
+
+// ---------- moves ----------
+
+const REJECT_TEXT = {
+  'too-short': (w) => w + ' is too short — words need at least ' + state.level.minLen + ' letters.',
+  'banned-letter': (w, r) => r.letter + ' is banned! Words with ' + r.letter + ' are gone. Try another.',
+  'not-in-rack': (w) => 'Those letters are not all in your rack.',
+  'not-a-word': (w) => w + ' is not in the dictionary. No penalty — try another!',
+  'already-played': (w) => 'You already played ' + w + '. Each word counts once.',
+  'game-over': () => 'This game is over — start a new one!',
+};
+
+function tryPlay() {
+  if (!state || state.status !== 'playing') return;
+  const word = input.toUpperCase();
+  if (!word) {
+    feedback = { kind: 'info', text: 'Build a word first — tap tiles, type, or press “Show a word”.' };
+    render();
+    return;
+  }
+  const result = playWord(dict, state, word);
+  if (!result.accepted) {
+    soundReject();
+    feedback = { kind: 'bad', text: (REJECT_TEXT[result.reason] || (() => 'Not playable.'))(result.word, result) };
+    render();
+    $('feedback').classList.add('shake');
+    setTimeout(() => $('feedback').classList.remove('shake'), 350);
+    return;
+  }
+  soundAccept(result.chain);
+  slamLetter = result.bannedLetter;
+  input = '';
+  nudgeLetters = null;
+  let text = result.word + ' +' + result.points + ' — ' + result.bannedLetter + ' is BANNED!';
+  if (result.sacrificeBonus) text += ' Sacrifice Bonus +' + result.sacrificeBonus + ' included.';
+  if (result.fullRackBonus) text += ' FULL RACK!';
+  if (result.chain >= 2) text += ' Combo chain x' + comboMultiplier(state) + ' next!';
+  feedback = { kind: 'good', text };
   render();
-  if (slamLetter && !SHOT) {
-    setTimeout(() => { slamLetter = null; render(); }, 500);
+  spawnPopups(result);
+  if (state.status !== 'playing') finishGame();
+  else armIdleNudge();
+}
+
+function spawnPopups(result) {
+  const rackEl = $('rack');
+  const mk = (text, cls, dx, dy) => {
+    const el = document.createElement('div');
+    el.className = 'scorePop ' + cls;
+    el.textContent = text;
+    el.style.left = (rackEl.offsetLeft + 30 + dx) + 'px';
+    el.style.top = (rackEl.offsetTop + dy) + 'px';
+    rackEl.parentElement.appendChild(el);
+    setTimeout(() => el.remove(), 1200);
+  };
+  mk('+' + result.points, 'good', 0, -6);
+  mk('⛔ ' + result.bannedLetter + ' BANNED', 'ban', 90, 16);
+  if (result.sacrificeBonus) mk('Sacrifice +' + result.sacrificeBonus, 'bonus', 210, -2);
+}
+
+function rackCounts() {
+  const counts = {};
+  for (const ch of state.rack) counts[ch] = (counts[ch] || 0) + 1;
+  return counts;
+}
+
+function inputCounts() {
+  const counts = {};
+  for (const ch of input) counts[ch] = (counts[ch] || 0) + 1;
+  return counts;
+}
+
+function appendLetter(ch) {
+  if (!state || state.status !== 'playing') return;
+  const have = rackCounts()[ch] || 0;
+  const used = inputCounts()[ch] || 0;
+  if (used >= have) {
+    feedback = { kind: 'info', text: 'No ' + ch + ' left in the rack.' };
+    render();
+    return;
   }
+  input += ch;
+  nudgeLetters = null;
+  render();
+  armIdleNudge();
+}
+
+function armIdleNudge() {
+  if (SHOT) return;
+  clearTimeout(idleTimer);
+  idleTimer = setTimeout(() => {
+    if (!state || state.status !== 'playing' || input) return;
+    const hint = findHint(dict, state);
+    if (!hint) return;
+    nudgeLetters = hint.word;
+    render();
+    setTimeout(() => { nudgeLetters = null; render(); }, 2600);
+  }, 8000);
+}
+
+// ---------- rendering ----------
+
+function renderLevels() {
+  const nav = $('levels');
+  nav.innerHTML = '';
+  for (const level of LEVELS) {
+    const btn = document.createElement('button');
+    const locked = level.id > progress.unlocked;
+    const stars = progress.stars[level.id] || 0;
+    btn.className = 'lvlBtn' + (state && state.level.id === level.id ? ' on' : '') + (locked ? ' locked' : '');
+    btn.innerHTML = level.id + (stars ? '<span class="st">' + '★'.repeat(stars) + '</span>' : '');
+    btn.title = 'Level ' + level.id + ': ' + level.name + (locked ? ' (win the previous level to unlock)' : '');
+    btn.disabled = locked;
+    btn.onclick = () => startLevelById(level.id);
+    nav.appendChild(btn);
+  }
+  const daily = document.createElement('button');
+  daily.className = 'lvlBtn' + (state && state.level.id === 'daily' ? ' on' : '');
+  daily.textContent = progress.dailyDone === todayString() ? '📅✓' : '📅 Daily';
+  daily.title = 'Daily Ban — one shared puzzle per day';
+  daily.onclick = () => startLevelById('daily');
+  nav.appendChild(daily);
 }
 
 function render() {
   if (!state) return;
-  const level = state.level;
-  // Modes
-  const modes = $('modes');
-  modes.innerHTML = '';
-  const addMode = (label, lvl, seedFn, locked) => {
-    const b = document.createElement('button');
-    b.className = 'modeBtn' + (state.level.id === lvl.id ? ' on' : '') + (locked ? ' locked' : '');
-    b.textContent = label;
-    b.title = locked ? 'Finish the previous level to unlock' : lvl.name;
-    b.onclick = () => { if (!locked) newGame(lvl, seedFn()); };
-    modes.appendChild(b);
-  };
-  LEVELS.forEach((lvl) => addMode('L' + lvl.id, lvl, () => (Date.now() % 2147483647), lvl.id > unlockedLevel() && !SHOT));
-  addMode('Daily', dailyLevelFor(todayString()), () => dailySeedFor(todayString()), false);
-  addMode('Blitz', BLITZ_LEVEL, () => (Date.now() % 2147483647), false);
-  addMode('Endless', ENDLESS_LEVEL, () => (Date.now() % 2147483647), false);
+  renderLevels();
+  $('muteBtn').textContent = muted ? '🔇' : '🔊';
 
-  // Score
-  const targetText = level.target === Infinity ? '∞' : level.target;
-  $('scoreLine').innerHTML = state.score + ' <small>/ ' + targetText + ' · ' + level.name + '</small>';
-  $('progressFill').style.width = (level.target === Infinity ? 100 : Math.min(100, (state.score / level.target) * 100)) + '%';
-  $('levelInfo').textContent = 'Level: ' + level.name + ' · target ' + targetText +
-    ' · ' + (level.quota === Infinity ? 'unlimited words' : level.quota + ' words') +
-    ' · min ' + level.minLen + ' letters · rack of ' + level.rackSize + '.';
+  const target = state.level.target;
+  $('scoreBig').innerHTML = state.score + ' <small>/ ' + target + ' pts</small>';
+  $('levelName').textContent = state.level.id === 'daily'
+    ? 'Daily Ban' + (state.level.curse ? ' · ' + state.level.curse : '')
+    : 'Level ' + state.level.id + ': ' + state.level.name;
+  const wordsLeft = Math.max(0, state.level.quota - state.played.length);
+  $('wordsLeft').textContent = wordsLeft + ' word' + (wordsLeft === 1 ? '' : 's') + ' left';
+  $('progressFill').style.width = Math.min(100, (state.score / target) * 100) + '%';
 
-  // Current word + previews
-  const cw = $('currentWord');
-  cw.innerHTML = '';
-  const ban = input.length ? previewBan(input) : null;
-  let banMarked = false;
-  const slots = Math.max(input.length, level.minLen);
-  for (let i = 0; i < slots; i += 1) {
-    const d = document.createElement('div');
-    if (i < input.length) {
-      const ch = input[i];
-      const isBan = ch === ban && !banMarked;
-      if (isBan) banMarked = true;
-      d.className = 'wTile' + (isBan ? ' willBan' : '');
-      d.innerHTML = ch + '<small>' + LETTER_VALUES[ch] + '</small>';
-    } else {
-      d.className = 'wTile empty';
-    }
-    cw.appendChild(d);
+  // Coach (first visit only).
+  const step = coachStep(state);
+  const coachEl = $('coach');
+  if (step && step.id === 'first-word' && input) {
+    coachEl.innerHTML = '👉 The red tile is the letter you are about to <b>BAN</b>. Press PLAY and watch it slam into the alphabet!';
+    coachEl.classList.add('show');
+  } else if (step && step.id !== 'done') {
+    coachEl.innerHTML = '👉 ' + step.text;
+    coachEl.classList.add('show');
+  } else if (step && step.id === 'done' && state.played.length === 2) {
+    coachEl.innerHTML = '👉 ' + step.text;
+    coachEl.classList.add('show');
+  } else {
+    coachEl.classList.remove('show');
   }
-  if (input.length) {
+
+  // Current word + live ban preview.
+  const wordEl = $('currentWord');
+  wordEl.innerHTML = '';
+  const bannedPreview = input ? previewBan(input) : null;
+  const banIndex = bannedPreview ? input.indexOf(bannedPreview) : -1;
+  const slots = Math.max(input.length, state.level.minLen);
+  for (let i = 0; i < slots; i += 1) {
+    const tile = document.createElement('button');
+    const ch = input[i];
+    if (ch) {
+      tile.className = 'wTile' + (i === banIndex ? ' willBan' : '');
+      tile.innerHTML = ch + '<small>' + LETTER_VALUES[ch] + '</small>';
+      tile.title = 'Remove ' + ch;
+      tile.onclick = () => {
+        input = input.slice(0, i) + input.slice(i + 1);
+        render();
+      };
+    } else {
+      tile.className = 'wTile empty';
+      tile.disabled = true;
+    }
+    wordEl.appendChild(tile);
+  }
+
+  const previewEl = $('preview');
+  if (input.length >= state.level.minLen) {
     const verdict = validateWord(dict, state, input);
     if (verdict.ok) {
-      $('banPreview').textContent = '→ bans ' + ban + '!';
+      const pts = scoreWord(state, input);
       const sac = sacrificeBonus(input);
-      $('pointsPreview').textContent = '+' + scoreWord(state, input) + ' pts' + (sac ? ' (incl. +' + sac + ' sacrifice!)' : '');
-    } else if (verdict.reason === 'banned-letter') {
-      $('banPreview').textContent = verdict.letter + ' is banned!';
-      $('pointsPreview').textContent = '';
-    } else if (verdict.reason === 'not-in-rack') {
-      $('banPreview').textContent = 'not in rack';
-      $('pointsPreview').textContent = '';
-    } else if (verdict.reason === 'not-a-word') {
-      $('banPreview').textContent = 'not a word';
-      $('pointsPreview').textContent = '';
-    } else if (verdict.reason === 'already-played') {
-      $('banPreview').textContent = 'already played';
-      $('pointsPreview').textContent = '';
+      const full = input.length === state.rack.length;
+      previewEl.innerHTML =
+        '<span class="pts">+' + pts + ' pts</span> → <span class="bans">bans ' + bannedPreview + '!</span>' +
+        (sac ? '<br><span class="bonus">incl. Sacrifice Bonus +' + sac + '</span>' : '') +
+        (full ? '<br><span class="bonus">FULL RACK +' + FULL_RACK_BONUS + '!</span>' : '');
     } else {
-      $('banPreview').textContent = '→ would ban ' + ban;
-      $('pointsPreview').textContent = '';
+      previewEl.innerHTML = '<span class="bans">→ would ban ' + bannedPreview + '</span>';
     }
+  } else if (input.length > 0) {
+    previewEl.innerHTML = '<span class="bans">→ would ban ' + bannedPreview + '</span>';
   } else {
-    const longest = state.status === 'playing' ? longestPlayable(dict, state) : 0;
-    $('banPreview').textContent = longest >= 7 ? 'A ' + longest + '-letter word is hiding in this rack!' : '';
-    $('pointsPreview').textContent = '';
+    previewEl.innerHTML = '';
   }
 
-  // Coach banner (in-game tutorial) + popups
-  const coach = $('coach');
-  const step = tutorialStep(state);
-  if (step && step.id !== 'done') {
-    coach.className = 'show';
-    coach.textContent = 'COACH — ' + step.text;
-  } else if (step && step.id === 'done' && state.played.length === 5) {
-    coach.className = 'show';
-    coach.textContent = 'COACH — ' + step.text;
-  } else {
-    coach.className = '';
-    coach.textContent = '';
-  }
-  document.querySelectorAll('.scorePop').forEach((el) => el.remove());
-  popups.forEach((p) => {
-    const d = document.createElement('div');
-    d.className = 'scorePop ' + p.kind;
-    d.textContent = p.text;
-    d.style.left = p.left + 'px';
-    d.style.top = p.top + 'px';
-    if (SHOT) { d.style.animation = 'none'; d.style.opacity = '1'; }
-    $('play').appendChild(d);
-  });
-
-  // Feedback
   const fb = $('feedback');
   fb.className = feedback.kind;
   fb.textContent = feedback.text;
   $('status').textContent = feedback.text;
 
-  // Rack
+  // Rack tiles. During the coach's first step, glow the suggested opening word.
   const rackEl = $('rack');
   rackEl.innerHTML = '';
-  const used = {};
-  for (const ch of input) used[ch] = (used[ch] || 0) + 1;
-  // During the tutorial's first step, glow the tiles of the suggested opening word.
-  const glowCounts = {};
-  if (step && step.id === 'first-word' && state.status === 'playing') {
+  const used = inputCounts();
+  const seen = {};
+  let glowCounts = {};
+  if (step && step.id === 'first-word') {
     const hint = findHint(dict, state);
     if (hint) for (const ch of hint.word) glowCounts[ch] = (glowCounts[ch] || 0) + 1;
   }
-  const seen = {};
+  const nudgeCounts = {};
+  if (nudgeLetters) for (const ch of nudgeLetters) nudgeCounts[ch] = (nudgeCounts[ch] || 0) + 1;
   const glowSeen = {};
-  state.rack.forEach((ch) => {
+  const nudgeSeen = {};
+  for (const ch of state.rack) {
     seen[ch] = (seen[ch] || 0) + 1;
     glowSeen[ch] = (glowSeen[ch] || 0) + 1;
-    const b = document.createElement('button');
-    b.className = 'tile' + (seen[ch] <= (used[ch] || 0) ? ' used' : '') + (glowSeen[ch] <= (glowCounts[ch] || 0) ? ' glow' : '');
-    b.innerHTML = ch + '<small>' + LETTER_VALUES[ch] + '</small>';
-    b.onclick = () => {
-      const have = state.rack.filter((c) => c === ch).length;
-      const inInput = [...input].filter((c) => c === ch).length;
-      if (inInput < have && state.status === 'playing') { input += ch; sfx.type(); render(); }
-    };
-    rackEl.appendChild(b);
-  });
-
-  // Played chips
-  const playedEl = $('played');
-  playedEl.innerHTML = state.played.length ? '' : '<span class="chip">no words yet — your first word bans its best letter</span>';
-  state.played.forEach((p) => {
-    const s = document.createElement('span');
-    s.className = 'chip';
-    s.innerHTML = p.word + ' +' + p.points + ' · <b>' + p.bannedLetter + '✕</b>';
-    playedEl.appendChild(s);
-  });
-
-  // Alphabet
-  const alpha = $('alpha');
-  alpha.innerHTML = '';
-  'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').forEach((ch) => {
-    const b = document.createElement('button');
-    const isBanned = state.banned.includes(ch);
-    const restorable = isBanned && state.mercyTokens > 0 && state.status === 'playing';
-    b.className = 'aTile' + (isBanned ? ' banned' : '') + (restorable ? ' restorable' : '') + (!SHOT && ch === slamLetter ? ' slam' : '');
-    b.textContent = ch;
-    b.title = isBanned ? (restorable ? 'Click to restore ' + ch + ' (Mercy)' : ch + ' is banned') : ch + ' = ' + LETTER_VALUES[ch] + ' pts';
-    b.onclick = () => {
-      if (!restorable) return;
-      const r = spendMercy(state, ch);
-      if (r.ok) { feedback = { kind: 'good', text: 'Mercy! ' + ch + ' is restored to the alphabet.' }; sfx.mercy(); }
-      render();
-    };
-    alpha.appendChild(b);
-  });
-
-  $('comboMeter').textContent = 'Combo x' + comboMultiplier(state) + (state.chain ? ' (chain ' + state.chain + ')' : '');
-  const stepSize = level.comboStep || 0.5;
-  const cap = level.comboCap || 3;
-  const segments = Math.round((cap - 1) / stepSize);
-  const pips = $('comboPips');
-  pips.innerHTML = '';
-  for (let i = 0; i < segments; i += 1) {
-    const pip = document.createElement('span');
-    pip.className = 'pip' + (i < Math.min(state.chain, segments) ? ' on' : '');
-    pips.appendChild(pip);
+    nudgeSeen[ch] = (nudgeSeen[ch] || 0) + 1;
+    const tile = document.createElement('button');
+    tile.className = 'tile' +
+      (seen[ch] <= (used[ch] || 0) ? ' used' : '') +
+      (glowSeen[ch] <= (glowCounts[ch] || 0) ? ' glow' : '') +
+      (nudgeSeen[ch] <= (nudgeCounts[ch] || 0) ? ' nudge' : '');
+    tile.innerHTML = ch + '<small>' + LETTER_VALUES[ch] + '</small>';
+    tile.onclick = () => appendLetter(ch);
+    rackEl.appendChild(tile);
   }
-  $('strikesLine').textContent = 'Strikes: ' + [0, 1, 2].map((i) => (i < state.strikes ? '✕' : '○')).join(' ');
-  $('mercyLine').textContent = 'Mercy tokens: ' + state.mercyTokens + (state.mercyTokens > 0 ? ' — click a red letter!' : '');
-  $('wordsLeftLine').textContent = level.quota === Infinity ? 'Words: ' + state.played.length : 'Words left: ' + Math.max(0, level.quota - state.played.length);
-  $('log').innerHTML = state.log.slice(-6).map((l) => '· ' + l).join('<br>');
 
-  $('undoBtn').textContent = 'Undo (' + state.undosLeft + ')';
-  $('undoBtn').disabled = state.undosLeft <= 0 || state.snapshots.length === 0;
-  $('hintBtn').textContent = 'Hint (-' + HINT_COST + ')';
   $('playBtn').disabled = state.status !== 'playing';
+  $('undoBtn').disabled = state.undosLeft <= 0 || state.snapshots.length === 0;
+  $('undoBtn').textContent = 'Undo (' + state.undosLeft + ')';
 
-  // Overlay
-  const overlay = $('overlay');
-  if (state.status === 'won' || state.status === 'lost') {
-    overlay.className = 'show';
-    const won = state.status === 'won';
-    $('overlayTitle').textContent = won ? 'YOU WIN!' : 'THE DICTIONARY WINS';
-    $('overlayText').textContent = won
-      ? 'You reached ' + level.target + ' before the alphabet ran out.'
-      : state.loseReason === 'strikes' ? 'Three strikes — too many illegal words.'
-        : state.loseReason === 'quota' ? 'Out of words below the target.'
-          : 'No playable word remained. The alphabet is exhausted.';
-    $('overlayScore').textContent = 'Final score: ' + state.finalScore;
-    const summary = summarizeGame(state);
-    $('overlayDetail').textContent = state.played.length + ' words · ' + state.banned.length + ' letters banned · ' +
-      (summary.bestWord ? 'best ' + summary.bestWord.word + ' +' + summary.bestWord.points + ' · ' : '') +
-      'peak combo x' + summary.peakMultiplier + ' · ' + state.hintsUsed + ' hints used.';
-    const trail = $('overlayTrail');
-    trail.innerHTML = '';
-    summary.banTrail.forEach((t) => {
-      const s = document.createElement('span');
-      s.className = 'trailChip';
-      s.innerHTML = t.word + ' +' + t.points + ' → <b>' + t.letter + '✕</b>';
-      trail.appendChild(s);
-    });
-    $('shareText').value = summary.shareText;
-    $('overlayPrimary').textContent = 'Play again';
-    const next = typeof level.id === 'number' ? LEVELS.find((l) => l.id === level.id + 1) : null;
-    $('overlaySecondary').textContent = won && next ? 'Next: ' + next.name : 'Daily Ban';
-    $('overlaySecondary').onclick = () => {
-      if (won && next) newGame(next, SHOT ? SHOT_SEED : (Date.now() % 2147483647));
-      else newGame(dailyLevelFor(todayString()), dailySeedFor(todayString()));
-    };
-    $('copyShareBtn').onclick = async () => {
-      const text = $('shareText').value;
-      try {
-        await navigator.clipboard.writeText(text);
-        $('copyShareBtn').textContent = 'Copied!';
-      } catch (e) {
-        $('shareText').select();
-        try { document.execCommand('copy'); $('copyShareBtn').textContent = 'Copied!'; } catch (e2) { $('copyShareBtn').textContent = 'Select & copy'; }
-      }
-      setTimeout(() => { $('copyShareBtn').textContent = 'Copy share text'; }, 1600);
-    };
-    $('overlayPrimary').onclick = () => newGame(level, SHOT ? SHOT_SEED : (Date.now() % 2147483647));
-  } else {
-    overlay.className = '';
+  $('played').innerHTML = state.played.length
+    ? state.played.map((p) => '<span class="chip">' + p.word + ' +' + p.points + ' ⛔<b>' + p.bannedLetter + '</b></span>').join('')
+    : '<span style="color:#5a5344">No words yet — your first ban is waiting.</span>';
+
+  // Alphabet strip.
+  const alphaEl = $('alpha');
+  alphaEl.innerHTML = '';
+  for (const ch of 'ABCDEFGHIJKLMNOPQRSTUVWXYZ') {
+    const tile = document.createElement('button');
+    const isBanned = state.banned.includes(ch);
+    tile.className = 'aTile' + (isBanned ? ' banned' : '') +
+      (isBanned && state.mercyTokens > 0 ? ' restorable' : '') +
+      (ch === slamLetter ? ' slam' : '');
+    tile.textContent = ch;
+    tile.title = isBanned
+      ? (state.mercyTokens > 0 ? ch + ' is banned — click to restore with Mercy' : ch + ' is banned')
+      : ch + ' (' + LETTER_VALUES[ch] + ' pts)';
+    if (isBanned && state.mercyTokens > 0) {
+      tile.onclick = () => {
+        const result = spendMercy(state, ch);
+        if (result.ok) {
+          feedback = { kind: 'good', text: 'Mercy! ' + ch + ' is back in the alphabet.' };
+          beep(660, 0.15, 'triangle');
+        }
+        render();
+      };
+    }
+    alphaEl.appendChild(tile);
   }
+  slamLetter = null;
+
+  const mult = comboMultiplier(state);
+  $('comboMeter').textContent = 'Combo x' + mult + (state.chain ? ' (chain ' + state.chain + ')' : '');
+  const pips = Math.min(4, state.chain);
+  $('comboPips').innerHTML = [0, 1, 2, 3].map((i) => '<span class="pip' + (i < pips ? ' on' : '') + '"></span>').join('');
+  const mercyIn = 5 - (state.played.length % 5);
+  $('mercyLine').textContent = 'Mercy: ' + state.mercyTokens + ' (next in ' +
+    mercyIn + ' word' + (mercyIn === 1 ? '' : 's') + ')';
+
+  if (state.status === 'playing') {
+    // One scan serves both lines: how many words hide here, and the longest.
+    const options = playableWords(dict, state);
+    const hiding = options.length;
+    const longest = options.reduce((m, o) => Math.max(m, o.word.length), 0);
+    $('hidingLine').textContent = hiding + ' word' + (hiding === 1 ? '' : 's') + ' hiding in this rack' +
+      (longest >= 7 ? ' — a ' + longest + '-letter word is in there!' : '');
+  } else {
+    $('hidingLine').textContent = '';
+  }
+
+  $('log').innerHTML = state.log.slice(-5).map((line) => '<div>' + line + '</div>').join('');
 }
 
-function wireControls() {
-  $('playBtn').onclick = submitWord;
+// ---------- wiring ----------
+
+function wire() {
+  $('playBtn').onclick = tryPlay;
   $('clearBtn').onclick = () => { input = ''; render(); };
   $('hintBtn').onclick = () => {
-    const hint = buyHint(dict, state);
+    if (!state || state.status !== 'playing') return;
+    const hint = useHint(dict, state);
     if (hint) {
       input = hint.word;
-      feedback = { kind: 'info', text: 'Hint (-' + HINT_COST + '): ' + hint.word + ' scores +' + hint.points + ' and bans ' + hint.bannedLetter + '. Press Enter to play it.' };
-      sfx.mercy();
+      feedback = { kind: 'info', text: 'Try ' + hint.word + ' — +' + hint.points + ' pts, bans ' + hint.bannedLetter + '. Press PLAY, or edit it first!' };
     } else {
-      feedback = { kind: 'bad', text: 'No playable word exists in this rack.' };
+      feedback = { kind: 'info', text: 'No word fits this rack — shuffling fresh letters…' };
+      shuffleRack(state);
     }
     render();
   };
+  $('shuffleBtn').onclick = () => { if (state) { shuffleRack(state); render(); } };
   $('undoBtn').onclick = () => {
-    const r = undoLastWord(state);
-    feedback = r.ok ? { kind: 'info', text: 'Undone. ' + r.undosLeft + ' undo(s) left.' } : { kind: 'bad', text: 'Nothing to undo.' };
-    if (r.ok) input = '';
+    if (!state) return;
+    const result = undoLastWord(state);
+    feedback = result.ok
+      ? { kind: 'info', text: 'Undone. ' + result.undosLeft + ' undo(s) left.' }
+      : { kind: 'info', text: 'Nothing to undo.' };
+    input = '';
+    $('overlay').classList.remove('show');
     render();
   };
-  $('shuffleBtn').onclick = () => { shuffleRack(state); render(); };
-  $('newBtn').onclick = () => newGame(state.level, SHOT ? SHOT_SEED : (Date.now() % 2147483647));
-
-  document.addEventListener('keydown', (e) => {
-    if (!state || state.status !== 'playing') return;
-    if (e.key === 'Enter') { e.preventDefault(); submitWord(); }
-    else if (e.key === 'Backspace') { e.preventDefault(); input = input.slice(0, -1); render(); }
-    else if (e.key === 'Escape') { input = ''; render(); }
-    else if (/^[a-zA-Z]$/.test(e.key) && input.length < 12) { input += e.key.toUpperCase(); sfx.type(); render(); }
-  });
-
-  const fit = () => {
-    const scale = Math.min(window.innerWidth / 1280, window.innerHeight / 480);
-    $('stage').style.transform = 'scale(' + scale + ')';
+  $('newBtn').onclick = () => startLevelById(state ? state.level.id : 1);
+  $('muteBtn').onclick = () => {
+    muted = !muted;
+    store('banword3-muted', muted ? '1' : '0');
+    render();
   };
-  window.addEventListener('resize', fit);
-  fit();
+  $('copyShareBtn').onclick = async () => {
+    const text = $('shareText').value;
+    try {
+      await navigator.clipboard.writeText(text);
+      $('copyShareBtn').textContent = 'Copied!';
+    } catch (e) {
+      $('shareText').select();
+      document.execCommand('copy');
+      $('copyShareBtn').textContent = 'Copied!';
+    }
+    setTimeout(() => { $('copyShareBtn').textContent = 'Copy share text'; }, 1600);
+  };
+
+  document.addEventListener('keydown', (event) => {
+    if (!state || $('overlay').classList.contains('show')) return;
+    if (event.key === 'Enter') { tryPlay(); return; }
+    if (event.key === 'Backspace') { input = input.slice(0, -1); render(); return; }
+    if (event.key === 'Escape') { input = ''; render(); return; }
+    if (/^[a-zA-Z]$/.test(event.key)) appendLetter(event.key.toUpperCase());
+  });
 }
 
-/** Play the hint word repeatedly: the honest autopilot behind the screenshot scenes. */
-function autopilotPlays(count, stopWhen) {
+// ---------- screenshot scenes (honest autopilot through the real rules) ----------
+
+function autopilot(maxWords, stopBeforeWin = false) {
   let last = null;
-  for (let i = 0; i < count; i += 1) {
-    if (state.status !== 'playing') break;
+  for (let i = 0; i < maxWords && state.status === 'playing'; i += 1) {
     const hint = findHint(dict, state);
     if (!hint) break;
+    if (stopBeforeWin && state.score + hint.points >= state.level.target) break;
     last = playWord(dict, state, hint.word);
-    if (stopWhen && stopWhen(last)) break;
+    if (!last.accepted) break;
   }
   return last;
 }
 
-function stageShot(name) {
-  newGame(LEVELS[0], SHOT_SEED);
-  if (name === 'title') {
-    // Tutorial on: coach banner + glowing suggested opening word + guaranteed long word.
-    feedback = { kind: 'info', text: 'Reach 235 points in 10 words. Every word bans its most valuable letter — choose your sacrifices!' };
-    render();
-    return;
-  }
-  if (name === 'play') {
-    const last = autopilotPlays(3);
+function stageShot() {
+  if (SHOT === 'start') {
+    startLevel(LEVELS[0], 20261205);
     const hint = findHint(dict, state);
     input = hint ? hint.word : '';
-    const lastPlayed = state.played[state.played.length - 1];
-    spawnPopup('+' + lastPlayed.points, 'good', 348, 118);
-    spawnPopup(lastPlayed.bannedLetter + ' BANNED!', 'ban', 348, 146);
-    if (last && last.sacrificeBonus) spawnPopup('SACRIFICE +' + last.sacrificeBonus, 'bonus', 472, 118);
-    slamLetter = lastPlayed.bannedLetter;
-    feedback = {
-      kind: 'good',
-      text: '✓ ' + lastPlayed.word + ' +' + lastPlayed.points + ' pts — ' + lastPlayed.bannedLetter + ' is now BANNED! Next word typed: watch the red tile.',
-    };
+    feedback = { kind: 'info', text: 'Level 1: First Ban. Reach 150 pts in 10 words!' };
     render();
-    return;
-  }
-  if (name === 'combo') {
-    // Level 3's higher target lets the autopilot reach 5 words (mercy) with a live combo
-    // before winning, so the shot shows combo + mercy + several bans at once.
-    newGame(LEVELS[2], SHOT_SEED);
-    const last = autopilotPlays(9, () => state.chain >= 2 && state.played.length >= 5);
-    const lastPlayed = state.played[state.played.length - 1];
-    spawnPopup('+' + lastPlayed.points, 'good', 348, 118);
-    spawnPopup(lastPlayed.bannedLetter + ' BANNED!', 'ban', 348, 146);
-    if (last && last.sacrificeBonus) spawnPopup('SACRIFICE +' + last.sacrificeBonus, 'bonus', 472, 118);
-    slamLetter = lastPlayed.bannedLetter;
-    feedback = {
-      kind: 'good',
-      text: '✓ ' + lastPlayed.word + ' +' + lastPlayed.points + ' pts (combo x' + (last ? last.multiplier : 1) + ') — ' + lastPlayed.bannedLetter + ' banned! Mercy token ready: click a red letter to restore it.',
-    };
+  } else if (SHOT === 'play') {
+    startLevel(LEVELS[2], 777001);
+    autopilot(4, true);
+    const hint = findHint(dict, state);
+    input = hint ? hint.word : '';
+    feedback = { kind: 'good', text: 'Combo building — one more long word and the multiplier climbs!' };
     render();
-    return;
+  } else if (SHOT === 'win') {
+    startLevel(LEVELS[0], 424242);
+    autopilot(12);
+    if (state.status === 'playing') autopilot(12);
+    render();
+    finishGame();
+  } else if (SHOT === 'daily') {
+    const fixedDay = '2026-12-05';
+    startLevel(dailyLevelFor(fixedDay), dailySeedFor(fixedDay));
+    autopilot(2, true);
+    const hint = findHint(dict, state);
+    input = hint ? hint.word : '';
+    render();
   }
-  // end: play to a win
-  autopilotPlays(12);
-  render();
 }
 
+// ---------- boot ----------
+
 async function boot() {
-  let words = FALLBACK_WORDS;
+  wire();
   try {
-    const res = await fetch('assets/words.txt');
-    if (res.ok) {
-      const text = await res.text();
-      const fetched = text.split(/\s+/).filter(Boolean);
-      if (fetched.length > 1000) words = fetched;
-    }
-  } catch (e) { /* fallback dictionary keeps the game playable */ }
-  dict = makeDictionary(words);
-  wireControls();
-  if (SHOT) stageShot(SHOT);
-  else newGame(LEVELS[0], Date.now() % 2147483647);
+    const response = await fetch('assets/words.txt');
+    if (!response.ok) throw new Error('dictionary fetch failed');
+    const text = await response.text();
+    dict = makeDictionary(text.split(/\s+/).filter(Boolean));
+  } catch (e) {
+    dict = makeDictionary(FALLBACK_WORDS);
+  }
+  if (SHOT) {
+    stageShot();
+  } else {
+    startLevelById(1);
+  }
 }
 
 boot();
