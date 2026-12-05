@@ -1,8 +1,9 @@
-// BANWORD hand-in program (Node standard library only).
-// Copies game/ and screenshots/ from beside this file into the output directory and writes
-// dossier.json with the vendored make.fun library. Runs identically in the grader sandbox
-// (repo read-only at /bot, cwd=/, output at /output) and locally via MAKEFUN_OUTPUT_DIR.
-// Output is deterministic: fixed file copies, fixed permissions, no timestamps.
+// BANWORD v3 hand-in program (Node standard library only).
+// Copies game/ and screenshots/ from beside this file into the output directory
+// and writes dossier.json with the vendored make.fun library. Runs identically in
+// the grader sandbox (repo read-only, cwd=/, output at /output) and locally via
+// MAKEFUN_OUTPUT_DIR. Output is deterministic: fixed copies, fixed permissions,
+// no timestamps.
 
 import { chmodSync, cpSync, existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -30,8 +31,8 @@ function normalisePermissions(dir: string): void {
 normalisePermissions(join(out, 'game'));
 normalisePermissions(join(out, 'screenshots'));
 
-// The scorer's caps: only text_max_bytes shapes the dossier bytes; the others refuse an
-// entry the scorer would refuse anyway.
+// The scorer's caps: only text_max_bytes shapes the dossier bytes; the others refuse
+// an entry the scorer would refuse anyway.
 const caps: DossierCaps = {
   text_max_bytes: 163840,
   screenshots: { max: 4, max_bytes: 262144 },
